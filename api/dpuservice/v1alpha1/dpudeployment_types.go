@@ -47,6 +47,16 @@ const (
 
 var DPUDeploymentGroupVersionKind = GroupVersion.WithKind(DPUDeploymentKind)
 
+// DPUAgentBootstrapCredentialMode selects how the DPU Agent obtains its initial
+// kubeconfig. An omitted value preserves Kubernetes bootstrap-token behavior.
+// +kubebuilder:validation:Enum=KubernetesBootstrapToken;DPUServiceCredentialRequest
+type DPUAgentBootstrapCredentialMode string
+
+const (
+	DPUAgentBootstrapCredentialModeKubernetesBootstrapToken    DPUAgentBootstrapCredentialMode = "KubernetesBootstrapToken"
+	DPUAgentBootstrapCredentialModeDPUServiceCredentialRequest DPUAgentBootstrapCredentialMode = "DPUServiceCredentialRequest"
+)
+
 // Status related variables
 const (
 	ConditionPreReqsReady                   conditions.ConditionType = "PrerequisitesReady"
@@ -192,6 +202,13 @@ type DPUs struct {
 	// DPUSetStrategy is the strategy to use for the DPUSets created by the DPUDeployment.
 	// +required
 	DPUSetStrategy provisioningv1.DPUSetStrategy `json:"dpuSetStrategy"`
+
+	// DPUAgentBootstrapCredentialMode selects the bootstrap credential mode used by
+	// DPUs created by this deployment. Omit it to use Kubernetes bootstrap tokens.
+	// Once set, the mode is immutable because it controls DPU provisioning.
+	// +kubebuilder:validation:XValidation:rule="oldSelf == '' || self == oldSelf", message="Value is immutable"
+	// +optional
+	DPUAgentBootstrapCredentialMode DPUAgentBootstrapCredentialMode `json:"dpuAgentBootstrapCredentialMode,omitempty"`
 
 	// SecureBoot specifies whether UEFI Secure Boot should be enabled.
 	// +optional

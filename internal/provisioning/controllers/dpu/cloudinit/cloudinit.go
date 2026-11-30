@@ -25,6 +25,7 @@ import (
 	"strings"
 	"text/template"
 
+	dpuservicev1alpha1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
@@ -163,9 +164,25 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 		if err := cutil.CreateDPUAgentRoleBinding(ctx, controllerCtx.Client, controllerCtx.Client.Scheme(), dpu); err != nil {
 			return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("creating DPU agent role binding: %w", err)
 		}
-		kubeconfigData, err := cutil.CreateDPUAgentBootstrapKubeconfig(ctx, controllerCtx.Client, dpu, apiServerAddress, cutil.ServiceAccountCAPath)
+		credentialMode, err := cutil.DPUAgentBootstrapCredentialModeForDPU(ctx, controllerCtx.Client, dpu)
 		if err != nil {
-			return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("creating DPU agent bootstrap kubeconfig: %w", err)
+			return Params{}, operatorv1.DPFOperatorConfig{}, err
+		}
+		var kubeconfigData []byte
+		switch credentialMode {
+		case "", dpuservicev1alpha1.DPUAgentBootstrapCredentialModeKubernetesBootstrapToken:
+			kubeconfigData, err = cutil.CreateDPUAgentBootstrapKubeconfig(ctx, controllerCtx.Client, dpu, apiServerAddress, cutil.ServiceAccountCAPath)
+		case dpuservicev1alpha1.DPUAgentBootstrapCredentialModeDPUServiceCredentialRequest:
+			var found bool
+			kubeconfigData, found, err = cutil.DPUAgentBootstrapKubeconfigFromDCR(ctx, controllerCtx.Client, dpu)
+			if err == nil && !found {
+				err = fmt.Errorf("waiting for DPU Agent DPUServiceCredentialRequest for DPU %s/%s", dpu.Namespace, dpu.Name)
+			}
+		default:
+			return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("unsupported DPU Agent bootstrap credential mode %q", credentialMode)
+		}
+		if err != nil {
+			return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("getting DPU Agent bootstrap kubeconfig: %w", err)
 		}
 		params.BootstrapKubeconfig = string(kubeconfigData)
 		var bfbRegistryAddr string

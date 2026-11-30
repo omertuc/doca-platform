@@ -60,6 +60,18 @@ spec:
                       BFB is the name of the BFB object to be used in this DPUDeployment. It must be in the same namespace as the
                       DPUDeployment.
                     type: string
+                  dpuAgentBootstrapCredentialMode:
+                    description: |-
+                      DPUAgentBootstrapCredentialMode selects the bootstrap credential mode used by
+                      DPUs created by this deployment. Omit it to use Kubernetes bootstrap tokens.
+                      Once set, the mode is immutable because it controls DPU provisioning.
+                    enum:
+                    - KubernetesBootstrapToken
+                    - DPUServiceCredentialRequest
+                    type: string
+                    x-kubernetes-validations:
+                    - message: Value is immutable
+                      rule: oldSelf == '' || self == oldSelf
                   dpuSetStrategy:
                     description: DPUSetStrategy is the strategy to use for the DPUSets
                       created by the DPUDeployment.

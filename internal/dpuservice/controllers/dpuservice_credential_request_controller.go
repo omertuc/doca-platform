@@ -59,6 +59,8 @@ var applyDPUServiceCredentialRequestPatchOptions = []client.PatchOption{
 	client.FieldOwner(dpuservicev1.DPUServiceCredentialRequestControllerName),
 }
 
+const credentialServerAnnotation = "svc.dpu.nvidia.com/credential-server"
+
 // DPUServiceCredentialRequestReconciler reconciles a DPUServiceCredentialRequest object
 type DPUServiceCredentialRequestReconciler struct {
 	client.Client
@@ -168,7 +170,11 @@ func (r *DPUServiceCredentialRequestReconciler) reconcile(ctx context.Context, o
 		currentClusterUID = dpuCluster.UID
 	}
 
-	tr, err := reconcileServiceAccount(ctx, obj, targetClient, currentClusterUID)
+	refreshCredential, err := r.credentialServerChanged(ctx, obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	tr, err := reconcileServiceAccount(ctx, obj, targetClient, currentClusterUID, refreshCredential)
 	if err != nil {
 		conditions.AddFalse(
 			obj,
@@ -224,10 +230,22 @@ func (r *DPUServiceCredentialRequestReconciler) reconcile(ctx context.Context, o
 	return ctrl.Result{RequeueAfter: time.Until(requeueAfter)}, nil
 }
 
+func (r *DPUServiceCredentialRequestReconciler) credentialServerChanged(ctx context.Context, obj *dpuservicev1.DPUServiceCredentialRequest) (bool, error) {
+	secret := &corev1.Secret{}
+	key := types.NamespacedName{Name: obj.Spec.Secret.Name, Namespace: obj.Spec.Secret.GetNamespace()}
+	if err := r.Client.Get(ctx, key, secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("getting DPUServiceCredentialRequest Secret %s/%s to check server override: %w", key.Namespace, key.Name, err)
+	}
+	return secret.Annotations[credentialServerAnnotation] != obj.Spec.Server, nil
+}
+
 // reconcileServiceAccount reconciles the ServiceAccount for the DPUServiceCredentialRequest.
 // It returns the TokenRequest if the reconciliation was successful.
 // Labels are used to identify the ServiceAccount since it may be in a remote cluster where ownerReferences don't work.
-func reconcileServiceAccount(ctx context.Context, obj *dpuservicev1.DPUServiceCredentialRequest, targetClient client.Client, currentClusterUID types.UID) (*authenticationv1.TokenRequest, error) {
+func reconcileServiceAccount(ctx context.Context, obj *dpuservicev1.DPUServiceCredentialRequest, targetClient client.Client, currentClusterUID types.UID, forceTokenRefresh bool) (*authenticationv1.TokenRequest, error) {
 	log := ctrllog.FromContext(ctx)
 
 	// The ServiceAccount name and/or namespace diverges or the DPUServiceCredentialRequest
@@ -248,7 +266,7 @@ func reconcileServiceAccount(ctx context.Context, obj *dpuservicev1.DPUServiceCr
 	}
 
 	// If a valid ExpirationTimestamp exists and the token is not expiring, return early.
-	if obj.Status.ExpirationTimestamp != nil && !requiresRefresh(obj.Status.ExpirationTimestamp.Time, obj.Status.IssuedAt.Time) {
+	if !forceTokenRefresh && obj.Status.ExpirationTimestamp != nil && !requiresRefresh(obj.Status.ExpirationTimestamp.Time, obj.Status.IssuedAt.Time) {
 		if obj.Spec.Duration == nil {
 			log.Info("ServiceAccount already exists with a valid token", "namespace", obj.Spec.ServiceAccount.GetNamespace(), "name", obj.Spec.ServiceAccount.Name)
 			return nil, nil
@@ -340,7 +358,7 @@ func (r *DPUServiceCredentialRequestReconciler) reconcileSecret(ctx context.Cont
 				return err
 			}
 		case dpuservicev1.SecretTypeTokenFile:
-			config, err = r.createTokenFileWithToken(ctx, dpuClusterConfig, token)
+			config, err = r.createTokenFileWithToken(ctx, dpuClusterConfig, token, obj.Spec.Server)
 			if err != nil {
 				return err
 			}
@@ -382,7 +400,7 @@ func (r *DPUServiceCredentialRequestReconciler) getClusterClient(ctx context.Con
 
 // createKubeconfigWithToken creates a kubeconfig with the given token.
 func (r *DPUServiceCredentialRequestReconciler) createKubeconfigWithToken(ctx context.Context, obj *dpuservicev1.DPUServiceCredentialRequest, dpuClusterConfig *dpucluster.Config, token string) (map[string][]byte, error) {
-	clusterName, server, caData, err := r.getClusterAccessData(ctx, dpuClusterConfig)
+	clusterName, server, caData, err := r.getClusterAccessData(ctx, dpuClusterConfig, obj.Spec.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -418,8 +436,8 @@ func (r *DPUServiceCredentialRequestReconciler) createKubeconfigWithToken(ctx co
 }
 
 // createTokenFileWithToken creates a token file with the given token.
-func (r *DPUServiceCredentialRequestReconciler) createTokenFileWithToken(ctx context.Context, dpuClusterConfig *dpucluster.Config, token string) (map[string][]byte, error) {
-	_, server, caData, err := r.getClusterAccessData(ctx, dpuClusterConfig)
+func (r *DPUServiceCredentialRequestReconciler) createTokenFileWithToken(ctx context.Context, dpuClusterConfig *dpucluster.Config, token, serverOverride string) (map[string][]byte, error) {
+	_, server, caData, err := r.getClusterAccessData(ctx, dpuClusterConfig, serverOverride)
 	if err != nil {
 		return nil, err
 	}
@@ -443,7 +461,7 @@ func (r *DPUServiceCredentialRequestReconciler) createTokenFileWithToken(ctx con
 	}, nil
 }
 
-func (r *DPUServiceCredentialRequestReconciler) getClusterAccessData(ctx context.Context, dpuClusterConfig *dpucluster.Config) (string, string, []byte, error) {
+func (r *DPUServiceCredentialRequestReconciler) getClusterAccessData(ctx context.Context, dpuClusterConfig *dpucluster.Config, serverOverride string) (string, string, []byte, error) {
 	var (
 		clusterName string
 		server      string
@@ -472,6 +490,13 @@ func (r *DPUServiceCredentialRequestReconciler) getClusterAccessData(ctx context
 		clusterName = "incluster"
 		server = url
 		caData = caBytes
+	}
+	if serverOverride != "" {
+		parsedServer, err := url.Parse(serverOverride)
+		if err != nil || parsedServer.Scheme != "https" || parsedServer.Host == "" {
+			return "", "", nil, fmt.Errorf("invalid server override %q: expected an HTTPS URL", serverOverride)
+		}
+		server = serverOverride
 	}
 	return clusterName, server, caData, nil
 }
@@ -510,6 +535,7 @@ func (r *DPUServiceCredentialRequestReconciler) patchSecret(ctx context.Context,
 		maps.Copy(labels, obj.Spec.ObjectMeta.Labels)
 		maps.Copy(annotations, obj.Spec.ObjectMeta.Annotations)
 	}
+	annotations[credentialServerAnnotation] = obj.Spec.Server
 	maps.Copy(labels, getManagedLabels(obj))
 
 	secret := corev1.Secret{
@@ -555,7 +581,7 @@ func (r *DPUServiceCredentialRequestReconciler) reconcileDelete(ctx context.Cont
 
 	// delete the ServiceAccount if target client is available
 	if targetClient != nil {
-		if _, err := reconcileServiceAccount(ctx, obj, targetClient, ""); err != nil {
+		if _, err := reconcileServiceAccount(ctx, obj, targetClient, "", false); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

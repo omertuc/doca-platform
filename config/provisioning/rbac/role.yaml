@@ -238,3 +238,19 @@ rules:
   - delete
   - get
   - list
+- apiGroups:
+  - svc.dpu.nvidia.com
+  resources:
+  - dpudeployments
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - svc.dpu.nvidia.com
+  resources:
+  - dpuservicecredentialrequests
+  verbs:
+  - get
+  - list
+  - watch
